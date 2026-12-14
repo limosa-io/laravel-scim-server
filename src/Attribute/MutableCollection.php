@@ -77,6 +77,9 @@ class MutableCollection extends Collection
 
     public function patch($operation, $value, Model &$object, ?Path $path = null)
     {
+        if ($path?->getAttributePathAttributes() || ($path?->getValuePathFilter() && $operation !== 'remove')) {
+            throw (new SCIMException('Unsupported collection path', 400))->setScimType('invalidPath');
+        }
         if ($operation == 'add') {
             $this->add($value, $object);
         } elseif ($operation == 'remove') {

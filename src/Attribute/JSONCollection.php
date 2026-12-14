@@ -10,8 +10,16 @@ use Illuminate\Support\Facades\DB;
 
 class JSONCollection extends MutableCollection
 {
+    private function validateItems($value): void
+    {
+        if (!is_array($value) || !array_is_list($value) || array_filter($value, fn ($item) => !is_array($item))) {
+            throw new SCIMException('Expected a list of objects', 400);
+        }
+    }
+
     public function add($value, Model &$object)
     {
+        $this->validateItems($value);
         foreach ($value as $v) {
             if (collect($object->{$this->attribute})->contains(
                 fn ($item) => collect($item)->diffAssoc($v)->isEmpty()
@@ -24,6 +32,7 @@ class JSONCollection extends MutableCollection
 
     public function replace($value, Model &$object, ?Path $path = null)
     {
+        $this->validateItems($value ?? []);
         $object->{$this->attribute} = $value;
     }
 
@@ -54,11 +63,11 @@ class JSONCollection extends MutableCollection
             $compareValue = $path?->getValuePathFilter()?->getComparisonExpression()?->compareValue;
 
             if ($value != null) {
-                throw new SCIMException('Non-null value is currently not supported for remove operation with filter');
+                throw new SCIMException('Non-null value is currently not supported for remove operation with filter', 400);
             }
 
             if (count($attributes) != 1) {
-                throw new SCIMException('Only one attribute is currently supported for remove operation with filter');
+                throw new SCIMException('Only one attribute is currently supported for remove operation with filter', 400);
             }
 
             $object->{$this->attribute} = collect($object->{$this->attribute})->filter(function ($item) use ($attributes, $operator, $compareValue) {
@@ -68,10 +77,11 @@ class JSONCollection extends MutableCollection
                 } elseif ($operator == 'ne') {
                     return !(!isset($item[$attributes[0]]) || $item[$attributes[0]] != $compareValue);
                 } else {
-                    throw new SCIMException('Unsupported operator for remove operation with filter');
+                    throw new SCIMException('Unsupported operator for remove operation with filter', 400);
                 }
             })->values()->all();
         } else {
+            $this->validateItems($value);
             foreach ($value as $v) {
                 $object->{$this->attribute} = collect($object->{$this->attribute})->filter(function ($item) use ($v) {
                     return !collect($item)->diffAssoc($v)->isEmpty();

@@ -12,9 +12,8 @@ class JSONCollection extends MutableCollection
 {
     private function validateItems($value): void
     {
-        if (!is_array($value) || !array_is_list($value) || array_filter($value, fn ($item) => !is_array($item))) {
-            throw new SCIMException('Expected a list of objects', 400);
-        }
+        $valid = is_array($value) && array_is_list($value) && !array_filter($value, fn ($item) => !is_array($item));
+        throw_unless($valid, SCIMException::class, 'Expected a list of objects', 400);
     }
 
     public function add($value, Model &$object)

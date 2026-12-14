@@ -12,16 +12,11 @@ class MeController extends ResourceController
 {
     private function subject(Request $request, ResourceType $type): Model
     {
-        $subject = $request->user();
-        if (!$subject) {
-            throw new SCIMException('Authentication required', 401);
-        }
+        $subject = $request->user() ?? throw new SCIMException('Authentication required', 401);
         $id = method_exists($subject, 'getUserId') ? $subject->getUserId() : $subject->getAuthIdentifier();
-        $object = $type->getQuery()->with($type->getWithRelations())->find($id);
-        if (!$object) {
-            throw new SCIMException('This is not a registered user', 404);
-        }
-        return $object;
+
+        return $type->getQuery()->with($type->getWithRelations())->find($id)
+            ?? throw new SCIMException('This is not a registered user', 404);
     }
 
     public function createMe(Request $request, PolicyDecisionPoint $pdp)

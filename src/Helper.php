@@ -13,6 +13,8 @@ use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Conjunction;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Disjunction;
 use ArieTimmerman\Laravel\SCIMServer\Exceptions\SCIMException;
 use ArieTimmerman\Laravel\SCIMServer\Parser\Path as ParserPath;
+use ArieTimmerman\Laravel\SCIMServer\Parser\Parser;
+use ArieTimmerman\Laravel\SCIMServer\Filter\Exception\FilterException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
@@ -90,6 +92,16 @@ class Helper
         return $result;
     }
 
+
+    /** @internal */
+    public static function parseAttributePath(?string $key): ?ParserPath
+    {
+        try {
+            return Parser::parse($key);
+        } catch (FilterException) {
+            throw (new SCIMException('Invalid attribute path', 400))->setScimType('invalidPath');
+        }
+    }
 
     public static function getResourceObjectVersion($object, ?AbstractComplex $mapping = null)
     {

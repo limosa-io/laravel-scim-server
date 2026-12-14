@@ -108,9 +108,7 @@ class SCIMConfig
                         }
                         public function replace($value, Model &$object, $path = null, $removeIfNotSet = false)
                         {
-                            if (!is_string($value[0]['value'] ?? null)) {
-                                throw new SCIMException('Expected an email value', 400);
-                            }
+                            throw_unless(is_string($value[0]['value'] ?? null), SCIMException::class, 'Expected an email value', 400);
                             $object->email = $value[0]['value'];
                         }
                     })->withSubAttributes(

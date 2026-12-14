@@ -10,8 +10,7 @@ use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Filter as AstFilter;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Negation;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\ValuePath as AstValuePath;
 use ArieTimmerman\Laravel\SCIMServer\Parser\Filter as ParserFilter;
-use ArieTimmerman\Laravel\SCIMServer\Parser\Parser;
-use ArieTimmerman\Laravel\SCIMServer\Filter\Exception\FilterException;
+use ArieTimmerman\Laravel\SCIMServer\Helper;
 use ArieTimmerman\Laravel\SCIMServer\Parser\Path;
 use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Database\Eloquent\Builder;
@@ -221,9 +220,7 @@ class Complex extends AbstractComplex
             return;
         }
 
-        if (!is_array($value)) {
-            throw new SCIMException('Expected an object', 400);
-        }
+        throw_unless(is_array($value), SCIMException::class, 'Expected an object', 400);
         // if there is no path, keys of value are attribute paths
         foreach ($value as $key => $v) {
             if (is_numeric($key)) {
@@ -237,7 +234,7 @@ class Complex extends AbstractComplex
             if (strpos($key, ':') !== false) {
                 $subNode = $this->getSubNode($key);
             } else {
-                $parsedPath = $this->parseKey($key);
+                $parsedPath = Helper::parseAttributePath($key);
 
                 if ($parsedPath->isNotEmpty()) {
                     $attributeNames = $parsedPath->getAttributePathAttributes();
@@ -276,15 +273,6 @@ class Complex extends AbstractComplex
         }
     }
 
-    private function parseKey(string $key): Path
-    {
-        try {
-            return Parser::parse($key);
-        } catch (FilterException $e) {
-            throw (new SCIMException('Invalid attribute path', 400))->setScimType('invalidPath');
-        }
-    }
-
     public function add($value, Model &$object)
     {
         $match = false;
@@ -295,9 +283,7 @@ class Complex extends AbstractComplex
             return;
         }
 
-        if (!is_array($value)) {
-            throw new SCIMException('Expected an object', 400);
-        }
+        throw_unless(is_array($value), SCIMException::class, 'Expected an object', 400);
         // keys of value are attribute names
         foreach ($value as $key => $v) {
             if (is_numeric($key)) {
@@ -313,7 +299,7 @@ class Complex extends AbstractComplex
             }
 
             if ($subNode === null) {
-                $path = $this->parseKey($key);
+                $path = Helper::parseAttributePath($key);
 
                 if ($path->isNotEmpty()) {
                     $attributeNames = $path->getAttributePathAttributes();

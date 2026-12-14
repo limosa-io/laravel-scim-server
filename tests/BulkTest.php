@@ -26,8 +26,11 @@ class BulkTest extends TestCase
     public function testMalformedOperationsRejectedBeforeDispatch()
     {
         $first = $this->createGroup('a', 'Uncommitted Group');
-        foreach ([['method' => 'POST'], ['method' => 'PUT', 'path' => '/Groups/1'], $first,
-            ['method' => 'DELETE', 'path' => '/Groups/1/extra']] as $invalid) {
+        foreach ([
+            ['method' => 'POST'], ['method' => 'PUT', 'path' => '/Groups/1'], $first,
+            ['method' => 'DELETE', 'path' => '/Groups/1/extra'],
+            ['method' => 'DELETE', 'path' => '/Groups/a%2Fb'],
+        ] as $invalid) {
             $this->bulk([$first, $invalid])->assertStatus(400);
             $this->assertFalse(Group::where('displayName', 'Uncommitted Group')->exists());
         }
@@ -39,7 +42,7 @@ class BulkTest extends TestCase
             $this->createGroup('a', 'First Group'),
             $this->createGroup('ab', 'Text containing bulkId:a'),
             ['method' => 'DELETE', 'path' => '/Groups/bulkId:missing'],
-            ['method' => 'DELETE', 'path' => '/Groups/bulkId:ab'],
+            ['method' => 'DELETE', 'path' => '/Groups/bulkId%3Aab?ignored=bulkId:missing'],
         ])->assertOk();
         $this->assertSame([201, 201, 400, 204], array_column($response->json('Operations'), 'status'));
         $this->assertTrue(Group::where('displayName', 'First Group')->exists());

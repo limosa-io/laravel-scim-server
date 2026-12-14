@@ -16,7 +16,7 @@ class PolicyTest extends TestCase
 
             public function isAllowed($request, $operation, array $attributes, $resourceType, $resourceObject, $isMe = false)
             {
-                $this->calls[] = [$operation, $resourceObject?->getKey(), $isMe];
+                $this->calls[$operation] = [$resourceObject, $isMe];
                 return false;
             }
         };
@@ -40,11 +40,19 @@ class PolicyTest extends TestCase
         $this->deleteJson('/scim/v2/Groups/1')->assertForbidden();
         $this->assertEquals([1], $group->members()->allRelatedIds()->all());
         $this->assertNotNull($group->fresh());
-        $this->assertSame(['PATCH', 1, false], $policy->calls[3]);
+        foreach (['PUT', 'PATCH'] as $operation) {
+            [$original, $isMe] = $policy->calls[$operation];
+            $this->assertFalse($isMe);
+            $this->assertTrue($group->is($original));
+            $this->assertSame($group->displayName, $original->displayName);
+            $this->assertEquals([1], $original->members->modelKeys());
+        }
 
         RouteProvider::meRoutes();
         $this->actingAs(User::find(1))->getJson('/scim/v2/Me')->assertForbidden();
-        $this->assertSame(['GET', 1, true], end($policy->calls));
+        [$user, $isMe] = $policy->calls['GET'];
+        $this->assertTrue($isMe);
+        $this->assertSame(1, $user->getKey());
     }
 
     public function testFailureLogsOmitRequestAndExceptionDetails()

@@ -282,50 +282,18 @@ class ResourceController extends Controller
 
         $totalResults = $resourceObjectsBase->count();
 
-        /**
-         * @var \Illuminate\Database\Query\Builder $resourceObjects
-         */
-        $resourceObjects = $resourceObjectsBase
-            ->with($resourceType->getWithRelations());
-
-        if ($sortBy != null) {
-            $direction = $request->input('sortOrder') == 'descending' ? 'desc' : 'asc';
-
-            $resourceObjects = $resourceObjects->orderBy($sortBy, $direction);
-        }
+        $resourceObjects = $resourceObjectsBase->with($resourceType->getWithRelations());
+        $direction = $request->input('sortOrder') === 'descending' ? 'desc' : 'asc';
+        $this->orderPage($resourceObjects, $sortBy, $direction);
 
         $resources = null;
         if ($request->has('cursor')) {
             if (!$cursorPaginationEnabled) {
                 throw (new SCIMException('Cursor pagination is disabled.'))->setCode(400)->setScimType('invalidCursor');
             }
-            if ($sortBy == null) {
-                $resourceObjects = $resourceObjects->orderBy('id');
-            }
-
-            if ($request->input('cursor')) {
-                $cursor = @Cursor::fromEncoded($request->input('cursor'));
-
-                if ($cursor == null) {
-                    throw (new SCIMException('Invalid Cursor'))->setCode(400)->setScimType('invalidCursor');
-                }
-            }
-
-            $countRaw = $request->input('count');
-
-            if ($countRaw < 1 || $countRaw > config('scim.pagination.maxPageSize')) {
-                throw (new SCIMException(
-                    sprintf('Count value is invalid. Count value must be between 1 - and maxPageSize (%s) (when using cursor pagination)', config('scim.pagination.maxPageSize'))
-                ))->setCode(400)->setScimType('invalidCount');
-            }
-
-            $resourceObjects = $resourceObjects->cursorPaginate(
-                $count,
-                cursor: $request->input('cursor')
-            );
+            $cursor = $this->decodeCursor($request->input('cursor'), $resourceObjects);
+            $resourceObjects = $resourceObjects->cursorPaginate($count, cursor: $cursor);
             $resources = collect($resourceObjects->items());
-
-
         } else {
             // The 1-based index of the first query result. A value less than 1 SHALL be interpreted as 1.
             $startIndex = max(1, intVal($request->input('startIndex', 0)));
@@ -348,6 +316,39 @@ class ResourceController extends Controller
         );
     }
 
+    private function orderPage(Builder $query, ?string $sort, string $direction): void
+    {
+        if ($sort !== null) {
+            $query->orderBy($sort, $direction);
+        }
+        $model = $query->getModel();
+        $columns = array_column($query->getQuery()->orders ?? [], 'column');
+        if (!in_array($model->getKeyName(), $columns, true) && !in_array($model->getQualifiedKeyName(), $columns, true)) {
+            $query->orderBy($model->getKeyName(), $sort === null ? 'asc' : $direction);
+        }
+    }
+
+    private function decodeCursor($encoded, Builder $query): ?Cursor
+    {
+        if ($encoded === null || $encoded === '') {
+            return null;
+        }
+        $invalid = (new SCIMException('Invalid cursor', 400))->setScimType('invalidCursor');
+        $json = is_string($encoded) ? base64_decode(strtr($encoded, '-_', '+/'), true) : false;
+        $parameters = $json ? json_decode($json, true) : null;
+        $next = $parameters['_pointsToNextItems'] ?? null;
+        if (!is_bool($next)) {
+            throw $invalid;
+        }
+        unset($parameters['_pointsToNextItems']);
+        foreach (array_column($query->getQuery()->orders, 'column') as $column) {
+            if (!is_scalar($parameters[$column] ?? null)) {
+                throw $invalid;
+            }
+        }
+        return new Cursor($parameters, $next);
+    }
+
     private function validateSearch(Request $request): void
     {
         $input = $request->json()->all();
@@ -360,6 +361,13 @@ class ResourceController extends Controller
 
     private function validateQuery(Request $request): void
     {
+        if ($request->has('count')) {
+            $count = $request->input('count');
+            if ((!is_int($count) && !(is_string($count) && preg_match('/^-?[0-9]+$/D', $count)))
+                || ($request->has('cursor') && ($count < 1 || $count > config('scim.pagination.maxPageSize')))) {
+                throw (new SCIMException('Invalid page size', 400))->setScimType('invalidCount');
+            }
+        }
         if ($request->has('filter') && !is_string($request->input('filter'))) {
             throw (new SCIMException('Expected a filter string', 400))->setScimType('invalidFilter');
         }
@@ -475,9 +483,7 @@ class ResourceController extends Controller
 
             $dataQuery = $dataQuery->with($resourceType->getWithRelations());
 
-            if ($sortAttribute !== null) {
-                $dataQuery = $dataQuery->orderBy($sortAttribute, $sortDirection);
-            }
+            $this->orderPage($dataQuery, $sortAttribute, $sortDirection);
 
             if ($offset > 0) {
                 $dataQuery = $dataQuery->skip($offset);

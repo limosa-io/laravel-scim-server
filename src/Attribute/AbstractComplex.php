@@ -22,6 +22,18 @@ abstract class AbstractComplex extends Attribute
         return collect($this->subAttributes)->filter(fn ($element) => $element instanceof Schema)->values()->toArray();
     }
 
+    /** @return \Generator<MutableCollection> */
+    public function mutableRelations(): \Generator
+    {
+        foreach ($this->subAttributes as $attribute) {
+            if ($attribute instanceof MutableCollection && !$attribute instanceof JSONCollection) {
+                yield $attribute;
+            } elseif ($attribute instanceof Complex) {
+                yield from $attribute->mutableRelations();
+            }
+        }
+    }
+
     public function getValidations()
     {
         $result = [

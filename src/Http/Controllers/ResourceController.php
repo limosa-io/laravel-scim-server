@@ -50,6 +50,16 @@ class ResourceController extends Controller
         return $validator->validate();
     }
 
+    private static function persist(ResourceType $type, Model $object): void
+    {
+        if (!$object->save()) {
+            throw new SCIMException('Failed to save resource', 500);
+        }
+        foreach ($type->getMapping()->mutableRelations() as $relation) {
+            $relation->persist($object);
+        }
+    }
+
     public static function createFromSCIM($resourceType, $input, ?PolicyDecisionPoint $pdp = null, ?Request $request = null, $allowAlways = false, $isMe = false)
     {
         if (!isset($input['schemas']) || !is_array($input['schemas'])) {
@@ -65,14 +75,16 @@ class ResourceController extends Controller
 
         $resourceObject = $resourceType->getFactory()();
 
-        $resourceType->getMapping()->replace($input, $resourceObject);
+        $resourceObject->getConnection()->transaction(function () use ($resourceType, $resourceObject, $input) {
+            $resourceType->getMapping()->replace($input, $resourceObject);
 
-        //validate
-        $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
+            //validate
+            $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
 
-        $flattened = static::validateScim($resourceType, $newObject, $resourceObject);
+            $flattened = static::validateScim($resourceType, $newObject, $resourceObject);
 
-        $resourceObject->save();
+            static::persist($resourceType, $resourceObject);
+        });
 
         return $resourceObject;
     }
@@ -135,17 +147,19 @@ class ResourceController extends Controller
     {
         $originalRaw = Helper::objectToSCIMArray($resourceObject, $resourceType);
 
-        $resourceType->getMapping()->replace($request->input(), $resourceObject, null, true);
+        $resourceObject->getConnection()->transaction(function () use ($resourceType, $resourceObject, $request, $pdp, $isMe) {
+            $resourceType->getMapping()->replace($request->input(), $resourceObject, null, true);
 
-        $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
+            $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
 
-        $flattened = $this->validateScim($resourceType, $newObject, $resourceObject);
+            $flattened = $this->validateScim($resourceType, $newObject, $resourceObject);
 
-        if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PUT, $flattened, $resourceType, null)) {
-            throw new SCIMException('This is not allowed');
-        }
+            if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PUT, $flattened, $resourceType, null)) {
+                throw new SCIMException('This is not allowed');
+            }
 
-        $resourceObject->save();
+            static::persist($resourceType, $resourceObject);
+        });
 
         event(new Replace($resourceObject, $resourceType, $isMe, $request->input(), $originalRaw));
 
@@ -167,40 +181,40 @@ class ResourceController extends Controller
 
         $oldObject = Helper::objectToSCIMArray($resourceObject, $resourceType);
 
-        foreach ($input['Operations'] as $operation) {
-            switch (strtolower($operation['op'])) {
-                case "add":
-                    $resourceType->getMapping()->patch('add', $operation['value'] ?? null, $resourceObject, ParserParser::parse($operation['path'] ?? null));
-                    break;
+        $resourceObject->getConnection()->transaction(function () use ($resourceType, $resourceObject, $request, $pdp, $isMe, $input) {
+            foreach ($input['Operations'] as $operation) {
+                switch (strtolower($operation['op'])) {
+                    case "add":
+                        $resourceType->getMapping()->patch('add', $operation['value'] ?? null, $resourceObject, ParserParser::parse($operation['path'] ?? null));
+                        break;
 
-                case "remove":
-                    if (isset($operation['path'])) {
-                        $resourceType->getMapping()->patch('remove', $operation['value'] ?? null, $resourceObject, ParserParser::parse($operation['path'] ?? null));
-                    } else {
-                        throw new SCIMException('You MUST provide a "Path"');
-                    }
-                    break;
+                    case "remove":
+                        if (isset($operation['path'])) {
+                            $resourceType->getMapping()->patch('remove', $operation['value'] ?? null, $resourceObject, ParserParser::parse($operation['path'] ?? null));
+                        } else {
+                            throw new SCIMException('You MUST provide a "Path"');
+                        }
+                        break;
 
-                case "replace":
-                    $resourceType->getMapping()->patch('replace', $operation['value'], $resourceObject, ParserParser::parse($operation['path'] ?? null));
-                    break;
+                    case "replace":
+                        $resourceType->getMapping()->patch('replace', $operation['value'], $resourceObject, ParserParser::parse($operation['path'] ?? null));
+                        break;
 
-                default:
-                    throw new SCIMException(sprintf('Operation "%s" is not supported', $operation['op']));
+                    default:
+                        throw new SCIMException(sprintf('Operation "%s" is not supported', $operation['op']));
+                }
             }
-        }
 
-        $dirty = $resourceObject->getDirty();
+            $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
 
-        $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
+            $flattened = $this->validateScim($resourceType, $newObject, $resourceObject);
 
-        $flattened = $this->validateScim($resourceType, $newObject, $resourceObject);
+            if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PATCH, $flattened, $resourceType, null)) {
+                throw new SCIMException('This is not allowed');
+            }
 
-        if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PATCH, $flattened, $resourceType, null)) {
-            throw new SCIMException('This is not allowed');
-        }
-
-        $resourceObject->save();
+            static::persist($resourceType, $resourceObject);
+        });
 
         event(new Patch($resourceObject, $resourceType, $isMe, $request->input(), $oldObject));
 

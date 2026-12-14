@@ -78,6 +78,16 @@ class RolesTest extends TestCase
         $this->assertEquals('Administrator', $json['urn:ietf:params:scim:schemas:core:2.0:User']['roles'][0]['display']);
     }
 
+    public function testRemoveAllRoles()
+    {
+        Model\User::find(2)->update(['roles' => [['value' => 'admin']]]);
+        $this->patchJson('/scim/v2/Users/2', [
+            'schemas' => ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+            'Operations' => [['op' => 'remove', 'path' => 'roles']],
+        ])->assertOk();
+        $this->assertCount(0, Model\User::find(2)->roles);
+    }
+
     public function testPut()
     {
         $response = $this->put('/scim/v2/Users/1', [

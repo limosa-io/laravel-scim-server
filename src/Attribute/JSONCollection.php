@@ -40,6 +40,14 @@ class JSONCollection extends MutableCollection
 
     public function remove($value, Model &$object, ?Path $path = null)
     {
+        if ($path?->getValuePathFilter() === null && $value === null) {
+            $object->{$this->attribute} = [];
+            return;
+        }
+
+        if ($path?->getValuePathFilter() !== null && !$path->getValuePathFilter()->getComparisonExpression()) {
+            throw (new SCIMException('Unsupported collection filter', 400))->setScimType('invalidFilter');
+        }
         if ($path?->getValuePathFilter()?->getComparisonExpression() != null) {
             $attributes = $path?->getValuePathFilter()?->getComparisonExpression()?->attributePath?->attributeNames;
             $operator = $path?->getValuePathFilter()?->getComparisonExpression()?->operator;

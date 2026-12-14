@@ -36,7 +36,7 @@ class Meta extends Complex
             new class ('version', null) extends Constant {
                 protected function doRead(&$object, $attributes = [])
                 {
-                    return Helper::getResourceObjectVersion($object);
+                    return Helper::getResourceObjectVersion($object, $this->parent->parent);
                 }
             }
         );

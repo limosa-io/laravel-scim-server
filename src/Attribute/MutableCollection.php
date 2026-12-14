@@ -8,94 +8,71 @@ use Illuminate\Database\Eloquent\Model;
 
 class MutableCollection extends Collection
 {
-    public function add($value, Model &$object)
+    private ?\WeakMap $pending = null;
+
+    private function ids($value): array
     {
-        $values = collect($value)->pluck('value')->all();
+        if (!is_array($value) || !array_is_list($value)) {
+            throw new SCIMException('Expected a list of members', 400);
+        }
+        $ids = [];
+        foreach ($value as $item) {
+            $id = $item['value'] ?? null;
+            if ((!is_string($id) && !is_int($id)) || $id === '') {
+                throw new SCIMException('Each member requires a value', 400);
+            }
+            $ids[] = (string) $id;
+        }
+        return array_unique($ids);
+    }
 
-        // Check if objects exist
-        $existingObjects = $object
-            ->{$this->attribute}()
-            ->getRelated()
-            ->findMany($values)
-            ->map(fn ($o) => $o->getKey());
-
-        if (($diff = collect($values)->diff($existingObjects))->count() > 0) {
-            throw new SCIMException(
-                sprintf('One or more %s are unknown: %s', $this->attribute, implode(',', $diff->all())),
-                500
-            );
+    private function stage(Model $object, array $ids): void
+    {
+        $related = $object->{$this->attribute}()->getRelated()->findMany($ids);
+        if (array_diff($ids, $related->modelKeys())) {
+            throw new SCIMException("Unknown reference in {$this->attribute}", 400);
         }
 
-        $object->{$this->attribute}()->syncWithoutDetaching($existingObjects->all());
+        $object->setRelation($this->attribute, $related);
+        $this->pending ??= new \WeakMap();
+        $this->pending[$object] = $related->modelKeys();
+    }
 
-        $object->load($this->attribute);
+    public function persist(Model $object): void
+    {
+        if (isset($this->pending[$object])) {
+            $object->{$this->attribute}()->sync($this->pending[$object]);
+            unset($this->pending[$object]);
+        }
+    }
+
+    public function add($value, Model &$object)
+    {
+        $current = $object->{$this->attribute}->modelKeys();
+        $this->stage($object, array_unique(array_merge($current, $this->ids($value))));
     }
 
     public function remove($value, Model &$object, ?Path $path = null)
     {
-        if ($path?->getValuePathFilter()?->getComparisonExpression() != null) {
-            $attributes = $path?->getValuePathFilter()?->getComparisonExpression()?->attributePath?->attributeNames;
-            $operator = $path?->getValuePathFilter()?->getComparisonExpression()?->operator;
-            $compareValue = $path?->getValuePathFilter()?->getComparisonExpression()?->compareValue;
-            
-            if ($value != null) {
-                throw new SCIMException('Remove operation with filter requires a null value parameter', 400);
+        $filter = $path?->getValuePathFilter();
+        if ($filter !== null) {
+            $comparison = $filter->getComparisonExpression();
+            if ($value !== null || $comparison?->operator !== 'eq' || $comparison->attributePath->attributeNames !== ['value']) {
+                throw (new SCIMException('Expected a value equality filter', 400))->setScimType('invalidFilter');
             }
-
-            if (count($attributes) != 1) {
-                throw new SCIMException(sprintf('Filter must specify exactly one attribute, found %d attributes', count($attributes)), 400);
-            }
-
-            if ($operator != 'eq') {
-                throw new SCIMException(sprintf('Unsupported filter operator "%s" - only "eq" is supported', $operator), 400);
-            }
-
-            if ($attributes[0] != 'value') {
-                throw new SCIMException(sprintf('Cannot filter on "%s" - only filtering on "value" attribute is supported', $attributes[0]), 400);
-            }
-
-            if ($value != null) {
-                throw new SCIMException('Cannot specify both a filter path and a value parameter simultaneously', 400);
-            }
-
-            $object->{$this->attribute}()->detach([$compareValue]);
+            $ids = [$comparison->compareValue];
+        } elseif ($value !== null) {
+            $ids = $this->ids($value);
         } else {
-            $values = collect($value)->pluck('value')->all();
-
-            $object->{$this->attribute}()->detach($values);
+            $this->stage($object, []);
+            return;
         }
-
-        $object->load($this->attribute);
+        $this->stage($object, array_diff($object->{$this->attribute}->modelKeys(), $ids));
     }
 
     public function replace($value, Model &$object, ?Path $path = null)
     {
-        $values = collect($value)->pluck('value')->all();
-
-        // Check if objects exist
-        $existingObjects = $object
-        ->{$this->attribute}()
-        ->getRelated()
-        ::findMany($values);
-        $existingObjectIds = $existingObjects
-            ->map(fn ($o) => $o->getKey());
-
-        if (($diff = collect($values)->diff($existingObjectIds))->count() > 0) {
-            throw new SCIMException(
-                sprintf('One or more %s are unknown: %s', $this->attribute, implode(',', $diff->all())),
-                500
-            );
-        }
-
-        // Act like the relation is already saved. This allows running validations, if needed.
-        $object->setRelation($this->attribute, $existingObjects);
-
-        $object->saved(function (Model $model) use ($object, $existingObjectIds)  {
-            // Save relationships only after the model is saved. Essential if the model is new.
-            // Intentionlly `$object` is used instead of `$model`, to avoid accidentially updating the wrong model.
-            $object->{$this->attribute}()->sync($existingObjectIds->all());    
-        });
-        
+        $this->stage($object, $this->ids($value ?? []));
     }
 
     public function patch($operation, $value, Model &$object, ?Path $path = null)

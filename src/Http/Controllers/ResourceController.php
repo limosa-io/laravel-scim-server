@@ -129,14 +129,27 @@ class ResourceController extends Controller
 
     public function show(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType, Model $resourceObject)
     {
-        event(new Get($resourceObject, $resourceType, null, $request->input()));
+        return $this->showResource($request, $pdp, $resourceType, $resourceObject, false);
+    }
+
+    protected function showResource(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType, Model $resourceObject, bool $isMe)
+    {
+        if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_GET, [], $resourceType, $resourceObject, $isMe)) {
+            throw new SCIMException('This is not allowed', 403);
+        }
+        event(new Get($resourceObject, $resourceType, $isMe, $request->input()));
 
         return $this->respondWithResource($request, $resourceType, $resourceObject);
     }
 
     public function delete(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType, Model $resourceObject)
     {
-        $resourceObject->delete();
+        if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_DELETE, [], $resourceType, $resourceObject)) {
+            throw new SCIMException('This is not allowed', 403);
+        }
+        if (!$resourceObject->delete()) {
+            throw new SCIMException('Failed to delete resource', 500);
+        }
 
         event(new Delete($resourceObject, $resourceType, null, $request->input()));
 
@@ -147,15 +160,16 @@ class ResourceController extends Controller
     {
         $originalRaw = Helper::objectToSCIMArray($resourceObject, $resourceType);
 
-        $resourceObject->getConnection()->transaction(function () use ($resourceType, $resourceObject, $request, $pdp, $isMe) {
+        $original = clone $resourceObject;
+        $resourceObject->getConnection()->transaction(function () use ($resourceType, $resourceObject, $original, $request, $pdp, $isMe) {
             $resourceType->getMapping()->replace($request->input(), $resourceObject, null, true);
 
             $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
 
             $flattened = $this->validateScim($resourceType, $newObject, $resourceObject);
 
-            if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PUT, $flattened, $resourceType, null)) {
-                throw new SCIMException('This is not allowed');
+            if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PUT, $flattened, $resourceType, $original, $isMe)) {
+                throw new SCIMException('This is not allowed', 403);
             }
 
             static::persist($resourceType, $resourceObject);
@@ -181,7 +195,8 @@ class ResourceController extends Controller
 
         $oldObject = Helper::objectToSCIMArray($resourceObject, $resourceType);
 
-        $resourceObject->getConnection()->transaction(function () use ($resourceType, $resourceObject, $request, $pdp, $isMe, $input) {
+        $original = clone $resourceObject;
+        $resourceObject->getConnection()->transaction(function () use ($resourceType, $resourceObject, $original, $request, $pdp, $isMe, $input) {
             foreach ($input['Operations'] as $operation) {
                 switch (strtolower($operation['op'])) {
                     case "add":
@@ -209,8 +224,8 @@ class ResourceController extends Controller
 
             $flattened = $this->validateScim($resourceType, $newObject, $resourceObject);
 
-            if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PATCH, $flattened, $resourceType, null)) {
-                throw new SCIMException('This is not allowed');
+            if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PATCH, $flattened, $resourceType, $original, $isMe)) {
+                throw new SCIMException('This is not allowed', 403);
             }
 
             static::persist($resourceType, $resourceObject);
@@ -235,6 +250,9 @@ class ResourceController extends Controller
 
     public function index(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType)
     {
+        if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_GET, [], $resourceType, null)) {
+            throw new SCIMException('This is not allowed', 403);
+        }
         $query = $resourceType->getQuery();
         $cursorPaginationEnabled = (bool) config('scim.pagination.cursorPaginationEnabled', true);
 
@@ -342,12 +360,12 @@ class ResourceController extends Controller
 
         $request->replace($input);
 
-        return $this->runCrossResourceQuery($request, $config);
+        return $this->runCrossResourceQuery($request, $config, $pdp);
     }
 
     public function crossResourceIndex(Request $request, PolicyDecisionPoint $pdp, SCIMConfig $config)
     {
-        return $this->runCrossResourceQuery($request, $config);
+        return $this->runCrossResourceQuery($request, $config, $pdp);
     }
 
     public function search(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType)
@@ -366,7 +384,7 @@ class ResourceController extends Controller
         return $this->index($request, $pdp, $resourceType);
     }
 
-    protected function runCrossResourceQuery(Request $request, SCIMConfig $config): ListResponse
+    protected function runCrossResourceQuery(Request $request, SCIMConfig $config, PolicyDecisionPoint $pdp): ListResponse
     {
         if ($request->has('cursor')) {
             throw (new SCIMException('Cursor pagination is not supported for cross-resource search'))->setCode(400)->setScimType('invalidCursor');
@@ -379,6 +397,11 @@ class ResourceController extends Controller
 
         $resourceTypes = $this->resolveResourceTypesForSearch($config);
 
+        foreach ($resourceTypes as $type) {
+            if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_GET, [], $type, null)) {
+                throw new SCIMException('This is not allowed', 403);
+            }
+        }
         if (empty($resourceTypes)) {
             return new ListResponse(collect(), $startIndex, 0, $attributes, $excludedAttributes);
         }

@@ -41,10 +41,9 @@ class SCIMException extends Exception
     
     public function report()
     {
-        Log::debug(sprintf("Validation failed. Errors: %s\n\nMessage: %s\n\nBody: %s", json_encode($this->errors, JSON_PRETTY_PRINT), $this->getMessage(), request()->getContent()));
+        Log::debug('SCIM request failed', ['status' => $this->httpCode, 'scimType' => $this->scimType]);
     }
 
-    
     public function render($request)
     {
         return response((new \ArieTimmerman\Laravel\SCIMServer\SCIM\Error($this->getMessage(), $this->httpCode, $this->scimType))->setErrors($this->errors), $this->httpCode);

@@ -5,15 +5,23 @@ namespace ArieTimmerman\Laravel\SCIMServer\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Database\Eloquent\Model;
 use ArieTimmerman\Laravel\SCIMServer\ResourceType;
-use ArieTimmerman\Laravel\SCIMServer\Helper;
 use ArieTimmerman\Laravel\SCIMServer\PolicyDecisionPoint;
 use ArieTimmerman\Laravel\SCIMServer\Exceptions\SCIMException;
 
 class MeController extends ResourceController
 {
-    protected static function isAllowed(PolicyDecisionPoint $pdp, Request $request, $operation, array $attributes, ResourceType $resourceType, ?Model $resourceObject, $isMe = true)
+    private function subject(Request $request, ResourceType $type): Model
     {
-        return $pdp->isAllowed($request, $operation, $attributes, $resourceType, null, true);
+        $subject = $request->user();
+        if (!$subject) {
+            throw new SCIMException('Authentication required', 401);
+        }
+        $id = method_exists($subject, 'getUserId') ? $subject->getUserId() : $subject->getAuthIdentifier();
+        $object = $type->getQuery()->with($type->getWithRelations())->find($id);
+        if (!$object) {
+            throw new SCIMException('This is not a registered user', 404);
+        }
+        return $object;
     }
 
     public function createMe(Request $request, PolicyDecisionPoint $pdp)
@@ -26,33 +34,18 @@ class MeController extends ResourceController
     public function getMe(Request $request, PolicyDecisionPoint $pdp)
     {
         $resourceType = ResourceType::user();
-        $class = $resourceType->getClass();
-        $subject = $request->user();
-
-        $object = $class::find($subject->getUserId());
-
-        if ($object == null) {
-            throw new SCIMException('This is not a registered user');
-        }
-
-        return Helper::objectToSCIMArray($object, $resourceType);
+        return $this->showResource($request, $pdp, $resourceType, $this->subject($request, $resourceType), true);
     }
 
     public function replaceMe(Request $request, PolicyDecisionPoint $pdp)
     {
         $resourceType = ResourceType::user();
-        $class = $resourceType->getClass();
-        $subject = $request->user();
-        
-        return parent::replace($request, $pdp, $resourceType, $class::find($subject->getUserId()), true);
+        return $this->replace($request, $pdp, $resourceType, $this->subject($request, $resourceType), true);
     }
 
     public function updateMe(Request $request, PolicyDecisionPoint $pdp)
     {
         $resourceType = ResourceType::user();
-        $class = $resourceType->getClass();
-        $subject = $request->user();
-        
-        return parent::update($request, $pdp, $resourceType, $class::find($subject->getUserId()), true);
+        return $this->update($request, $pdp, $resourceType, $this->subject($request, $resourceType), true);
     }
 }

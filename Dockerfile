@@ -2,7 +2,7 @@ FROM php:8.4-alpine
 
 # Base tools and PHP extensions
 RUN apk add --no-cache git jq moreutils \
-    && apk add --no-cache $PHPIZE_DEPS postgresql-dev sqlite-dev \
+    && apk add --no-cache $PHPIZE_DEPS linux-headers postgresql-dev sqlite-dev \
     && docker-php-ext-install pdo_pgsql pdo_sqlite \
     && pecl install xdebug \
     && docker-php-ext-enable xdebug \

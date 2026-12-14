@@ -3,6 +3,8 @@
 namespace ArieTimmerman\Laravel\SCIMServer\Http\Controllers;
 
 use ArieTimmerman\Laravel\SCIMServer\SCIM\ListResponse;
+use ArieTimmerman\Laravel\SCIMServer\Attribute\IdBasedMutableCollection;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Http\Request;
 use ArieTimmerman\Laravel\SCIMServer\Helper;
 use ArieTimmerman\Laravel\SCIMServer\Exceptions\SCIMException;
@@ -53,7 +55,46 @@ class ResourceController extends Controller
             throw (new SCIMException('Invalid data!'))->setCode(400)->setScimType('invalidSyntax')->setErrors($e);
         }
 
-        return $validator->validate();
+        return $validator->validated();
+    }
+
+    private static function needsFullValidation(?PolicyDecisionPoint $pdp): bool
+    {
+        return ($pdp && get_class($pdp) !== PolicyDecisionPoint::class) || static::class !== self::class;
+    }
+
+    private static function validationAttributes(ResourceType $type, Model $object, ?PolicyDecisionPoint $pdp): array
+    {
+        $exclude = [];
+        $collections = [];
+        foreach ($type->getMapping()->mutableRelations() as $relation) {
+            if (!$relation instanceof IdBasedMutableCollection) {
+                continue;
+            }
+
+            $key = $relation->getFullKey();
+            $exclude[] = $key;
+            if (self::needsFullValidation($pdp) || !$relation->usesStandardRules()) {
+                $collections[$key] = $relation->validationValues($object);
+            }
+        }
+
+        // The default meta.version is computed from persisted membership, not writable data.
+        if ($exclude && !$type->getMapping()->getSubNode('meta')?->getValidations()) {
+            $exclude[] = 'meta';
+        }
+        $data = Helper::objectToSCIMArray($object, $type, [], $exclude);
+        return $collections + Helper::flatten($data, $type->getSchema());
+    }
+
+    private static function snapshot(string $event, Model $object, ResourceType $type): array
+    {
+        foreach ([$event, ...class_implements($event)] as $name) {
+            if (Event::hasListeners($name)) {
+                return Helper::objectToSCIMArray($object, $type);
+            }
+        }
+        return [];
     }
 
     private static function write(ResourceType $type, Model $object, string $operation, array $input, ?PolicyDecisionPoint $pdp = null, ?Request $request = null, $isMe = false): void
@@ -61,6 +102,9 @@ class ResourceController extends Controller
         $object->getConnection()->transaction(function () use ($type, $object, $operation, $input, $pdp, $request, $isMe) {
             // POST is authorized before the factory runs. Updates need the original model and validated changes.
             $original = $operation === PolicyDecisionPoint::OPERATION_POST ? null : clone $object;
+            if ($original && self::needsFullValidation($pdp)) {
+                $original->loadMissing($type->getWithRelations());
+            }
             $mapping = $type->getMapping();
             if ($operation === PolicyDecisionPoint::OPERATION_PATCH) {
                 foreach ($input as [$op, $value, $path]) {
@@ -70,7 +114,7 @@ class ResourceController extends Controller
                 $mapping->replace($input, $object, null, $operation === PolicyDecisionPoint::OPERATION_PUT);
             }
 
-            $attributes = Helper::flatten(Helper::objectToSCIMArray($object, $type), $type->getSchema());
+            $attributes = self::validationAttributes($type, $object, $pdp);
             $validated = static::validateScim($type, $attributes, $object);
             if ($original !== null) {
                 self::checkAccess($pdp, $request, $operation, $type, $original, $isMe, $validated);
@@ -89,6 +133,15 @@ class ResourceController extends Controller
         }
 
         $flattened = Helper::flatten($input, $input['schemas']);
+        // The default policy needs no member data. The mapping validates these lists
+        // inside the write transaction, without expanding a wildcard rule per member.
+        if (!self::needsFullValidation($pdp)) {
+            foreach ($resourceType->getMapping()->mutableRelations() as $relation) {
+                if ($relation instanceof IdBasedMutableCollection && $relation->usesStandardRules()) {
+                    unset($flattened[$relation->getFullKey()]);
+                }
+            }
+        }
         $flattened = static::validateScim($resourceType, $flattened, null);
 
         if (!$allowAlways) {
@@ -165,7 +218,7 @@ class ResourceController extends Controller
 
     public function replace(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType, Model $resourceObject, $isMe = false)
     {
-        $originalRaw = Helper::objectToSCIMArray($resourceObject, $resourceType);
+        $originalRaw = self::snapshot(Replace::class, $resourceObject, $resourceType);
 
         self::write($resourceType, $resourceObject, PolicyDecisionPoint::OPERATION_PUT, $request->input(), $pdp, $request, $isMe);
 
@@ -199,7 +252,7 @@ class ResourceController extends Controller
             $changes[] = [$op, $operation['value'] ?? null, Helper::parseAttributePath($path)];
         }
 
-        $oldObject = Helper::objectToSCIMArray($resourceObject, $resourceType);
+        $oldObject = self::snapshot(Patch::class, $resourceObject, $resourceType);
 
         self::write($resourceType, $resourceObject, PolicyDecisionPoint::OPERATION_PATCH, $changes, $pdp, $request, $isMe);
 
@@ -254,8 +307,9 @@ class ResourceController extends Controller
 
         $totalResults = $resourceObjectsBase->count();
 
+        [$attributes, $excludedAttributes] = $this->resolveAttributeParameters($request);
         $resourceObjects = $resourceObjectsBase
-            ->with($resourceType->getWithRelations());
+            ->with($resourceType->relationsForRead($attributes, $excludedAttributes));
 
         $direction = $request->input('sortOrder') === 'descending' ? 'desc' : 'asc';
         $this->orderPage($resourceObjects, $sortBy, $direction);
@@ -279,8 +333,7 @@ class ResourceController extends Controller
             $resources = $resourceObjects->get();
         }
 
-        [$attributes, $excludedAttributes] = $this->resolveAttributeParameters($request);
-
+        $resourceType->preloadVersions($resources->all(), $excludedAttributes);
         return new ListResponse(
             $resources,
             $startIndex,
@@ -387,7 +440,7 @@ class ResourceController extends Controller
             $dataQuery = $resourceType->getQuery();
             $applyFilter($dataQuery, $resourceType);
 
-            $dataQuery = $dataQuery->with($resourceType->getWithRelations());
+            $dataQuery = $dataQuery->with($resourceType->relationsForRead($attributes, $excludedAttributes));
 
             $this->orderPage($dataQuery, $sortAttribute, $sortDirection);
 
@@ -400,6 +453,7 @@ class ResourceController extends Controller
             }
 
             $items = $dataQuery->get();
+            $resourceType->preloadVersions($items->all(), $excludedAttributes);
 
             $offset = 0;
             $remaining -= $items->count();

@@ -20,16 +20,8 @@ class MutableCollection extends Collection
 
     public function remove($value, Model &$object, ?Path $path = null)
     {
-        $filter = $path?->getValuePathFilter();
-        if ($filter !== null) {
-            $comparison = $filter->getComparisonExpression();
-            if ($value !== null || $comparison?->operator !== 'eq' || $comparison->attributePath->attributeNames !== ['value']) {
-                throw (new SCIMException('Expected a value equality filter', 400))->setScimType('invalidFilter');
-            }
-            $ids = [$comparison->compareValue];
-        } elseif ($value !== null) {
-            $ids = $this->ids($value);
-        } else {
+        $ids = $this->removalIds($value, $path);
+        if ($ids === null) {
             $this->replace([], $object);
             return;
         }
@@ -37,12 +29,25 @@ class MutableCollection extends Collection
         $this->stage($object, $object->{$this->attribute}->except($ids));
     }
 
+    protected function removalIds($value, ?Path $path): ?array
+    {
+        $filter = $path?->getValuePathFilter();
+        if ($filter !== null) {
+            $comparison = $filter->getComparisonExpression();
+            if ($value !== null || $comparison?->operator !== 'eq' || $comparison->attributePath->attributeNames !== ['value']) {
+                throw (new SCIMException('Expected a value equality filter', 400))->setScimType('invalidFilter');
+            }
+            return $this->ids([['value' => $comparison->compareValue]]);
+        }
+        return $value === null ? null : $this->ids($value);
+    }
+
     public function replace($value, Model &$object, ?Path $path = null)
     {
         $this->stage($object, $this->members($object, $value ?? []), true);
     }
 
-    private function ids($value): array
+    protected function ids($value): array
     {
         throw_unless(is_array($value) && array_is_list($value), SCIMException::class, 'Expected a list of members', 400);
         return array_map(static function ($item) {

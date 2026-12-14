@@ -26,9 +26,16 @@ class Collection extends AbstractComplex
         return $this->attribute;
     }
 
+    public function selected(array $attributes, array $excluded = []): bool
+    {
+        return $this->returned !== 'never'
+            && (!$attributes || in_array($this->name, $attributes, true) || in_array($this->getFullKey(), $attributes, true))
+            && !in_array($this->getFullKey(), $excluded, true);
+    }
+
     public function read(&$object, array $attributes = []): ?AttributeValue
     {
-        if (!empty($attributes) && !in_array($this->name, $attributes) && !in_array($this->getFullKey(), $attributes)) {
+        if (!$this->selected($attributes)) {
             return null;
         }
 

@@ -97,6 +97,33 @@ The resource controller saves each POST, PUT or PATCH in a transaction on the mo
 
 Bulk validates the operation list before dispatch. Each successful operation commits independently. Give a create operation a unique `bulkId` to reference its result in later operations. Use a complete value such as `bulkId:user1` or an ID path segment such as `/Users/bulkId:user1`. Unresolved references fail that operation and count toward `failOnErrors`.
 
+### Large groups
+
+The default Group mapping uses `IdBasedMutableCollection` for the Eloquent `BelongsToMany` relationship. It checks related primary keys and writes pivot rows in batches of 1,000. Replacing the list removes omitted members and inserts only new ones. For a small change, send a PATCH with the affected IDs.
+
+Use `?excludedAttributes=members` on reads and writes when the client does not need the member list. The default ETag still reads and sorts the membership IDs. Returning all members loads the related models and builds the full SCIM response.
+
+For a custom mapping with a UUID primary key named `uid` and an Eloquent relationship named `groupMembers`, use the following inside your configuration.
+
+```php
+use ArieTimmerman\Laravel\SCIMServer\Attribute\IdBasedMutableCollection;
+use function ArieTimmerman\Laravel\SCIMServer\eloquent;
+
+(new IdBasedMutableCollection('members', 'groupMembers'))
+    ->setChunkSize(1000)
+    ->setReturned('never')
+    ->withSubAttributes(eloquent('value', 'uid')->ensure('required'))
+    ->ensure('nullable', 'array');
+```
+
+Set the related model's primary key and key type to match the database. Keep a unique index on the pair of pivot keys. Remove `setReturned('never')` if clients should be able to request members. Lower the chunk size for databases with smaller parameter limits, allowing for each inserted pivot column.
+
+The optimized mapping stages IDs until the parent is saved. Use the original `MutableCollection` if model observers require a loaded, proposed relationship before save. Custom authorization policies and member validation rules can require the complete proposed membership. Listeners for PATCH or PUT also require a snapshot of the original resource. These customizations can increase memory and execution time even when the response excludes members.
+
+#### Reproduce the benchmark
+
+Run `php -d memory_limit=768M vendor/bin/phpunit benchmarks/LargeGroupTest.php` to exercise 70,000 UUID members with SQLite. Set `SCIM_MEMBERS` to change the size or `SCIM_BENCHMARK_URL` to a Laravel database URL for a dedicated MySQL or PostgreSQL test database. The benchmark uses temporary tables and reports request time, PHP process peak memory including the test fixtures, query count, pivot writes and hydrated user count. To compare with an older checkout, copy the benchmark there and set `SCIM_BASELINE=1` to allow hydration and individual inserts.
+
 ## Configuration
 
 The SCIM server can be customized using configuration options in `config/scim.php`:

@@ -6,7 +6,9 @@ use Illuminate\Contracts\Support\Arrayable;
 use ArieTimmerman\Laravel\SCIMServer\Attribute\AbstractComplex;
 use ArieTimmerman\Laravel\SCIMServer\Attribute\Attribute;
 use ArieTimmerman\Laravel\SCIMServer\Attribute\Collection;
+use ArieTimmerman\Laravel\SCIMServer\Attribute\IdBasedMutableCollection;
 use ArieTimmerman\Laravel\SCIMServer\Attribute\JSONCollection;
+use ArieTimmerman\Laravel\SCIMServer\Attribute\Meta;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\ComparisonExpression;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Negation;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Conjunction;
@@ -72,7 +74,15 @@ class Helper
         }
 
         $mapping = $resourceType->getMapping();
-        $result = $mapping->read($object, $attributes)->value;
+        $projection = $mapping->withoutAttributes($resourceType->exclusionKeys($excludedAttributes));
+        // When returning a full group, let meta.version reuse the selected models.
+        foreach ($projection->mutableRelations() as $relation) {
+            if ($relation instanceof IdBasedMutableCollection && $relation->selected($attributes)
+                && !$object->relationLoaded($relation->getRelationshipName())) {
+                $object->load($relation->getRelationshipName());
+            }
+        }
+        $result = $projection->read($object, $attributes)?->value ?? [];
 
         if (!empty($excludedAttributes)) {
             $result = self::applyExcludedAttributes($result, $excludedAttributes, $mapping->getDefaultSchema());
@@ -113,7 +123,9 @@ class Helper
             $relations = '';
             foreach ($mapping?->mutableRelations() ?? [] as $attribute) {
                 $name = $attribute->getRelationshipName();
-                $ids = $object->{$name}->modelKeys();
+                $ids = $attribute instanceof IdBasedMutableCollection
+                    ? $attribute->versionIds($object)
+                    : $object->{$name}->modelKeys();
                 sort($ids, SORT_STRING);
                 $relations .= json_encode([$name, $ids]);
             }
@@ -130,10 +142,11 @@ class Helper
      */
     public static function objectToSCIMResponse(Model $object, ?ResourceType $resourceType = null, array $attributes = [], array $excludedAttributes = [])
     {
-        $response = response(self::objectToSCIMArray($object, $resourceType, $attributes, $excludedAttributes))
-            ->header('ETag', self::getResourceObjectVersion($object, $resourceType?->getMapping()));
+        $data = self::objectToSCIMArray($object, $resourceType, $attributes, $excludedAttributes);
+        $mapping = $resourceType?->getMapping();
+        $version = $mapping?->getSubNode('meta') instanceof Meta ? ($data['meta']['version'] ?? null) : null;
 
-        return $response;
+        return response($data)->header('ETag', $version ?? self::getResourceObjectVersion($object, $mapping));
     }
 
     /**

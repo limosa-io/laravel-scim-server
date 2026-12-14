@@ -30,6 +30,24 @@ class Complex extends AbstractComplex
     }
 
 
+    /** Omit whole attributes before reading, without changing the shared mapping. */
+    public function withoutAttributes(array $keys): static
+    {
+        if (!$keys) {
+            return $this;
+        }
+
+        $copy = clone $this;
+        foreach ($copy->subAttributes as $index => $attribute) {
+            if (in_array($attribute->getFullKey(), $keys, true)) {
+                unset($copy->subAttributes[$index]);
+            } elseif ($attribute instanceof self) {
+                $copy->subAttributes[$index] = $attribute->withoutAttributes($keys);
+            }
+        }
+        return $copy;
+    }
+
     public function read(&$object, array $attributes = []): ?AttributeValue
     {
         if (!($this instanceof Schema) && $this->parent != null && !empty($attributes) && !in_array($this->name, $attributes) && !in_array($this->getFullKey(), $attributes)) {
@@ -222,6 +240,7 @@ class Complex extends AbstractComplex
 
         throw_unless(is_array($value), SCIMException::class, 'Expected an object', 400);
         // if there is no path, keys of value are attribute paths
+        $unmapped = [];
         foreach ($value as $key => $v) {
             if (is_numeric($key)) {
                 throw (new SCIMException('Invalid attribute key', 400))->setScimType('invalidPath');
@@ -252,14 +271,16 @@ class Complex extends AbstractComplex
                 }
 
                 $subNode->replace($newValue, $object, $parsedPath);
+            } else {
+                $unmapped[$key] = $v;
             }
         }
 
-        // if this is the root, we may also check the schema nodes
-        if ($subNode == null && $this->parent == null) {
+        // Only try unmatched keys against extension schemas. Never replay a mapped collection.
+        if ($unmapped && $this->parent == null) {
             foreach ($this->subAttributes as $attribute) {
                 if ($attribute instanceof Schema) {
-                    $attribute->replace($value, $object, $path);
+                    $attribute->replace($unmapped, $object, $path);
                 }
             }
         }

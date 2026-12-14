@@ -3,6 +3,7 @@
 namespace ArieTimmerman\Laravel\SCIMServer;
 
 use ArieTimmerman\Laravel\SCIMServer\Attribute\Complex;
+use ArieTimmerman\Laravel\SCIMServer\Attribute\IdBasedMutableCollection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Arr;
 
@@ -66,6 +67,42 @@ class ResourceType
     public function getWithRelations()
     {
         return $this->configuration['withRelations'] ?? [];
+    }
+
+    public function exclusionKeys(array $excluded): array
+    {
+        if (!$excluded) {
+            return [];
+        }
+        $schema = $this->getMapping()->getDefaultSchema();
+        return array_map(static fn ($key) => str_starts_with($key, 'urn:') || in_array(explode('.', $key)[0], ['schemas', 'meta', 'id'], true)
+            ? $key : $schema . ':' . $key, $excluded);
+    }
+
+    /** Single resources can defer loading until serialization. Lists should still eager load selected relations. */
+    public function relationsForRead(?array $attributes = null, array $excluded = []): array
+    {
+        $relations = $this->getWithRelations();
+        foreach ($this->getMapping()->mutableRelations() as $collection) {
+            if ($collection instanceof IdBasedMutableCollection
+                && ($attributes === null || !$collection->selected($attributes, $this->exclusionKeys($excluded)))) {
+                $name = $collection->getRelationshipName();
+                $relations = array_filter($relations, static fn ($value) => $value !== $name);
+            }
+        }
+        return $relations;
+    }
+
+    public function preloadVersions(array $models, array $excluded): void
+    {
+        if (in_array('meta', $excluded, true) || in_array('meta.version', $excluded, true)) {
+            return;
+        }
+        foreach ($this->getMapping()->mutableRelations() as $collection) {
+            if ($collection instanceof IdBasedMutableCollection) {
+                $collection->preloadVersionIds($models);
+            }
+        }
     }
 
     public static function user()

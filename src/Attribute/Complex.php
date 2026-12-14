@@ -10,7 +10,7 @@ use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Filter as AstFilter;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Negation;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\ValuePath as AstValuePath;
 use ArieTimmerman\Laravel\SCIMServer\Parser\Filter as ParserFilter;
-use ArieTimmerman\Laravel\SCIMServer\Parser\Parser;
+use ArieTimmerman\Laravel\SCIMServer\Helper;
 use ArieTimmerman\Laravel\SCIMServer\Parser\Path;
 use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Database\Eloquent\Builder;
@@ -75,7 +75,7 @@ class Complex extends AbstractComplex
                     // pass the unchanged path object to the schema node
                     $this->getSchemaNode()->patch($operation, $value, $object, $path);
                 } else {
-                    throw new SCIMException('Unknown path: ' . (string)$path . ", in object: " . $this->getFullKey());
+                    throw (new SCIMException('Unknown path: ' . (string)$path, 400))->setScimType('invalidPath');
                 }
             } elseif ($path->getValuePathFilter() != null) {
                 if (!$this->getMultiValued()) {
@@ -181,7 +181,7 @@ class Complex extends AbstractComplex
                         return; // done
                     }
 
-                    throw new SCIMException('Unknown path: ' . (string)$path . ", in object: " . $this->getFullKey());
+                    throw (new SCIMException('Unknown path: ' . (string)$path, 400))->setScimType('invalidPath');
                 }
             }
         } else {
@@ -220,10 +220,11 @@ class Complex extends AbstractComplex
             return;
         }
 
+        throw_unless(is_array($value), SCIMException::class, 'Expected an object', 400);
         // if there is no path, keys of value are attribute paths
         foreach ($value as $key => $v) {
             if (is_numeric($key)) {
-                throw new SCIMException('Invalid key: ' . $key . ' for complex object ' . $this->getFullKey());
+                throw (new SCIMException('Invalid attribute key', 400))->setScimType('invalidPath');
             }
 
             $subNode = null;
@@ -233,7 +234,7 @@ class Complex extends AbstractComplex
             if (strpos($key, ':') !== false) {
                 $subNode = $this->getSubNode($key);
             } else {
-                $parsedPath = Parser::parse($key);
+                $parsedPath = Helper::parseAttributePath($key);
 
                 if ($parsedPath->isNotEmpty()) {
                     $attributeNames = $parsedPath->getAttributePathAttributes();
@@ -282,10 +283,11 @@ class Complex extends AbstractComplex
             return;
         }
 
+        throw_unless(is_array($value), SCIMException::class, 'Expected an object', 400);
         // keys of value are attribute names
         foreach ($value as $key => $v) {
             if (is_numeric($key)) {
-                throw new SCIMException('Invalid key: ' . $key . ' for complex object ' . $this->getFullKey());
+                throw (new SCIMException('Invalid attribute key', 400))->setScimType('invalidPath');
             }
 
             $subNode = null;
@@ -297,7 +299,7 @@ class Complex extends AbstractComplex
             }
 
             if ($subNode === null) {
-                $path = Parser::parse($key);
+                $path = Helper::parseAttributePath($key);
 
                 if ($path->isNotEmpty()) {
                     $attributeNames = $path->getAttributePathAttributes();
@@ -366,7 +368,7 @@ class Complex extends AbstractComplex
             // pass the unchanged path object to the schema node
             $result = $this->getSchemaNode()->getSortAttributeByPath($path);
         } else {
-            throw new SCIMException('Unknown path: ' . (string)$path . ", in object: " . $this->getFullKey());
+            throw (new SCIMException('Unknown path: ' . (string)$path, 400))->setScimType('invalidPath');
         }
 
         return $result;
@@ -389,7 +391,7 @@ class Complex extends AbstractComplex
                         return;
                     }
 
-                    throw new SCIMException('Unknown path: ' . (string)$path . ", in object: " . $this->getFullKey());
+                    throw (new SCIMException('Unknown path: ' . (string)$path, 400))->setScimType('invalidPath');
                 }
 
                 $attribute = $this->getSubNode($attributeNames[0]);
@@ -400,7 +402,7 @@ class Complex extends AbstractComplex
                     // pass the unchanged path object to the schema node
                     $this->getSchemaNode()->applyComparison($query, $path);
                 } else {
-                    throw new SCIMException('Unknown path: ' . (string)$path . ", in object: " . $this->getFullKey());
+                    throw (new SCIMException('Unknown path: ' . (string)$path, 400))->setScimType('invalidPath');
                 }
             } elseif ($path->getValuePathFilter() != null) {
                 // apply filtering here, for each match, call replace with updated path
@@ -420,7 +422,7 @@ class Complex extends AbstractComplex
                             return;
                         }
 
-                        throw new SCIMException('Unknown path: ' . (string)$path . ", in object: " . $this->getFullKey());
+                        throw (new SCIMException('Unknown path: ' . (string)$path, 400))->setScimType('invalidPath');
                     }
 
                     $attribute = $this->getSubNode($attributeNames[0]);
@@ -431,7 +433,7 @@ class Complex extends AbstractComplex
                         // pass the unchanged path object
                         $this->getSchemaNode()->applyComparison($query, $path);
                     } else {
-                        throw new SCIMException('Unknown path: ' . (string)$path . ", in object: " . $this->getFullKey());
+                        throw (new SCIMException('Unknown path: ' . (string)$path, 400))->setScimType('invalidPath');
                     }
                 }
             }

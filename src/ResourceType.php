@@ -54,7 +54,8 @@ class ResourceType
 
     public function getQuery(): Builder
     {
-        return Arr::get($this->configuration, 'query') ?? $this->getClass()::query();
+        $query = Arr::get($this->configuration, 'query');
+        return $query === null ? $this->getClass()::query() : clone $query;
     }
 
     public function getValidations()

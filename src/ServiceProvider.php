@@ -55,7 +55,7 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
 
                 if (($matchIf = \request()->header('IF-Match'))) {
                     $versionsAllowed = preg_split('/\s*,\s*/', $matchIf);
-                    $currentVersion = Helper::getResourceObjectVersion($resourceObject);
+                    $currentVersion = Helper::getResourceObjectVersion($resourceObject, $resourceType->getMapping());
 
                     //if as version is '*' it is always ok
                     if (!in_array($currentVersion, $versionsAllowed) && !in_array('*', $versionsAllowed)) {

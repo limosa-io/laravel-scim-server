@@ -4,102 +4,96 @@ namespace ArieTimmerman\Laravel\SCIMServer\Attribute;
 
 use ArieTimmerman\Laravel\SCIMServer\Exceptions\SCIMException;
 use ArieTimmerman\Laravel\SCIMServer\Parser\Path;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 
 class MutableCollection extends Collection
 {
+    /** @var \WeakMap<Model, array|true> Original IDs for edits, true for a full replacement. */
+    private ?\WeakMap $pending = null;
+
     public function add($value, Model &$object)
     {
-        $values = collect($value)->pluck('value')->all();
-
-        // Check if objects exist
-        $existingObjects = $object
-            ->{$this->attribute}()
-            ->getRelated()
-            ->findMany($values)
-            ->map(fn ($o) => $o->getKey());
-
-        if (($diff = collect($values)->diff($existingObjects))->count() > 0) {
-            throw new SCIMException(
-                sprintf('One or more %s are unknown: %s', $this->attribute, implode(',', $diff->all())),
-                500
-            );
-        }
-
-        $object->{$this->attribute}()->syncWithoutDetaching($existingObjects->all());
-
-        $object->load($this->attribute);
+        $members = $object->{$this->attribute}->merge($this->members($object, $value));
+        $this->stage($object, $members);
     }
 
     public function remove($value, Model &$object, ?Path $path = null)
     {
-        if ($path?->getValuePathFilter()?->getComparisonExpression() != null) {
-            $attributes = $path?->getValuePathFilter()?->getComparisonExpression()?->attributePath?->attributeNames;
-            $operator = $path?->getValuePathFilter()?->getComparisonExpression()?->operator;
-            $compareValue = $path?->getValuePathFilter()?->getComparisonExpression()?->compareValue;
-            
-            if ($value != null) {
-                throw new SCIMException('Remove operation with filter requires a null value parameter', 400);
+        $filter = $path?->getValuePathFilter();
+        if ($filter !== null) {
+            $comparison = $filter->getComparisonExpression();
+            if ($value !== null || $comparison?->operator !== 'eq' || $comparison->attributePath->attributeNames !== ['value']) {
+                throw (new SCIMException('Expected a value equality filter', 400))->setScimType('invalidFilter');
             }
-
-            if (count($attributes) != 1) {
-                throw new SCIMException(sprintf('Filter must specify exactly one attribute, found %d attributes', count($attributes)), 400);
-            }
-
-            if ($operator != 'eq') {
-                throw new SCIMException(sprintf('Unsupported filter operator "%s" - only "eq" is supported', $operator), 400);
-            }
-
-            if ($attributes[0] != 'value') {
-                throw new SCIMException(sprintf('Cannot filter on "%s" - only filtering on "value" attribute is supported', $attributes[0]), 400);
-            }
-
-            if ($value != null) {
-                throw new SCIMException('Cannot specify both a filter path and a value parameter simultaneously', 400);
-            }
-
-            $object->{$this->attribute}()->detach([$compareValue]);
+            $ids = [$comparison->compareValue];
+        } elseif ($value !== null) {
+            $ids = $this->ids($value);
         } else {
-            $values = collect($value)->pluck('value')->all();
+            $this->replace([], $object);
+            return;
+        }
 
-            $object->{$this->attribute}()->detach($values);
+        $this->stage($object, $object->{$this->attribute}->except($ids));
+    }
+
+    public function replace($value, Model &$object, ?Path $path = null)
+    {
+        $this->stage($object, $this->members($object, $value ?? []), true);
+    }
+
+    private function ids($value): array
+    {
+        throw_unless(is_array($value) && array_is_list($value), SCIMException::class, 'Expected a list of members', 400);
+        return array_map(static function ($item) {
+            $id = $item['value'] ?? null;
+            $valid = is_int($id) || (is_string($id) && $id !== '');
+            throw_unless($valid, SCIMException::class, 'Each member requires a value', 400);
+            return $id;
+        }, $value);
+    }
+
+    private function members(Model $object, $value): EloquentCollection
+    {
+        $ids = $this->ids($value);
+        $members = $object->{$this->attribute}()->getRelated()->findMany($ids);
+        throw_if(array_diff($ids, $members->modelKeys()), SCIMException::class, "Unknown reference in {$this->attribute}", 400);
+        return $members;
+    }
+
+    private function stage(Model $object, EloquentCollection $members, bool $replace = false): void
+    {
+        $this->pending ??= new \WeakMap();
+        if ($replace || !isset($this->pending[$object])) {
+            $this->pending[$object] = $replace ? true : $object->{$this->attribute}->modelKeys();
+        }
+        $object->setRelation($this->attribute, $members);
+    }
+
+    public function persist(Model $object): void
+    {
+        if (!isset($this->pending[$object])) {
+            return;
+        }
+        $original = $this->pending[$object];
+        unset($this->pending[$object]);
+        $ids = $object->{$this->attribute}->modelKeys();
+        $relation = $object->{$this->attribute}();
+        if ($original === true) {
+            $relation->sync($ids);
+        } else {
+            $relation->detach(array_diff($original, $ids));
+            $relation->syncWithoutDetaching(array_diff($ids, $original));
         }
 
         $object->load($this->attribute);
     }
 
-    public function replace($value, Model &$object, ?Path $path = null)
-    {
-        $values = collect($value)->pluck('value')->all();
-
-        // Check if objects exist
-        $existingObjects = $object
-        ->{$this->attribute}()
-        ->getRelated()
-        ::findMany($values);
-        $existingObjectIds = $existingObjects
-            ->map(fn ($o) => $o->getKey());
-
-        if (($diff = collect($values)->diff($existingObjectIds))->count() > 0) {
-            throw new SCIMException(
-                sprintf('One or more %s are unknown: %s', $this->attribute, implode(',', $diff->all())),
-                500
-            );
-        }
-
-        // Act like the relation is already saved. This allows running validations, if needed.
-        $object->setRelation($this->attribute, $existingObjects);
-
-        $object->saved(function (Model $model) use ($object, $existingObjectIds)  {
-            // Save relationships only after the model is saved. Essential if the model is new.
-            // Intentionlly `$object` is used instead of `$model`, to avoid accidentially updating the wrong model.
-            $object->{$this->attribute}()->sync($existingObjectIds->all());    
-        });
-        
-    }
-
     public function patch($operation, $value, Model &$object, ?Path $path = null)
     {
+        if ($path?->getAttributePathAttributes() || ($path?->getValuePathFilter() && $operation !== 'remove')) {
+            throw (new SCIMException('Unsupported collection path', 400))->setScimType('invalidPath');
+        }
         if ($operation == 'add') {
             $this->add($value, $object);
         } elseif ($operation == 'remove') {

@@ -46,7 +46,7 @@ class Eloquent extends Attribute
     public function patch($operation, $value, Model &$object, ?Path $path = null)
     {
         if ($path->isNotEmpty()) {
-            throw new SCIMException('path operation not support for eloquent type attributes');
+            throw (new SCIMException('Unsupported attribute path', 400))->setScimType('invalidPath');
         }
 
         if ($operation == 'replace' || $operation == 'add') {

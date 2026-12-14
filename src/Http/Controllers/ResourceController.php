@@ -29,6 +29,12 @@ class ResourceController extends Controller
         return $pdp->isAllowed($request, $operation, $attributes, $resourceType, $resourceObject, $isMe);
     }
 
+    private static function checkAccess(PolicyDecisionPoint $pdp, Request $request, $operation, ResourceType $type, ?Model $object = null, $isMe = false, array $attributes = []): void
+    {
+        $allowed = static::isAllowed($pdp, $request, $operation, $attributes, $type, $object, $isMe);
+        throw_unless($allowed, SCIMException::class, 'This is not allowed', 403);
+    }
+
     protected static function validateScim(ResourceType $resourceType, $flattened, ?Model $resourceObject)
     {
         $validations = $resourceType->getValidations();
@@ -50,6 +56,32 @@ class ResourceController extends Controller
         return $validator->validate();
     }
 
+    private static function write(ResourceType $type, Model $object, string $operation, array $input, ?PolicyDecisionPoint $pdp = null, ?Request $request = null, $isMe = false): void
+    {
+        $object->getConnection()->transaction(function () use ($type, $object, $operation, $input, $pdp, $request, $isMe) {
+            // POST is authorized before the factory runs. Updates need the original model and validated changes.
+            $original = $operation === PolicyDecisionPoint::OPERATION_POST ? null : clone $object;
+            $mapping = $type->getMapping();
+            if ($operation === PolicyDecisionPoint::OPERATION_PATCH) {
+                foreach ($input as [$op, $value, $path]) {
+                    $mapping->patch($op, $value, $object, $path);
+                }
+            } else {
+                $mapping->replace($input, $object, null, $operation === PolicyDecisionPoint::OPERATION_PUT);
+            }
+
+            $attributes = Helper::flatten(Helper::objectToSCIMArray($object, $type), $type->getSchema());
+            $validated = static::validateScim($type, $attributes, $object);
+            if ($original !== null) {
+                self::checkAccess($pdp, $request, $operation, $type, $original, $isMe, $validated);
+            }
+            throw_unless($object->save(), SCIMException::class, 'Failed to save resource', 500);
+            foreach ($mapping->mutableRelations() as $relation) {
+                $relation->persist($object);
+            }
+        });
+    }
+
     public static function createFromSCIM($resourceType, $input, ?PolicyDecisionPoint $pdp = null, ?Request $request = null, $allowAlways = false, $isMe = false)
     {
         if (!isset($input['schemas']) || !is_array($input['schemas'])) {
@@ -59,20 +91,13 @@ class ResourceController extends Controller
         $flattened = Helper::flatten($input, $input['schemas']);
         $flattened = static::validateScim($resourceType, $flattened, null);
 
-        if (!$allowAlways && !static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_POST, $flattened, $resourceType, null, $isMe)) {
-            throw (new SCIMException('This is not allowed'))->setCode(403);
+        if (!$allowAlways) {
+            self::checkAccess($pdp, $request, PolicyDecisionPoint::OPERATION_POST, $resourceType, null, $isMe, $flattened);
         }
 
         $resourceObject = $resourceType->getFactory()();
 
-        $resourceType->getMapping()->replace($input, $resourceObject);
-
-        //validate
-        $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
-
-        $flattened = static::validateScim($resourceType, $newObject, $resourceObject);
-
-        $resourceObject->save();
+        self::write($resourceType, $resourceObject, PolicyDecisionPoint::OPERATION_POST, $input);
 
         return $resourceObject;
     }
@@ -117,14 +142,21 @@ class ResourceController extends Controller
 
     public function show(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType, Model $resourceObject)
     {
-        event(new Get($resourceObject, $resourceType, null, $request->input()));
+        return $this->showResource($request, $pdp, $resourceType, $resourceObject, false);
+    }
+
+    protected function showResource(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType, Model $resourceObject, bool $isMe)
+    {
+        self::checkAccess($pdp, $request, PolicyDecisionPoint::OPERATION_GET, $resourceType, $resourceObject, $isMe);
+        event(new Get($resourceObject, $resourceType, $isMe, $request->input()));
 
         return $this->respondWithResource($request, $resourceType, $resourceObject);
     }
 
     public function delete(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType, Model $resourceObject)
     {
-        $resourceObject->delete();
+        self::checkAccess($pdp, $request, PolicyDecisionPoint::OPERATION_DELETE, $resourceType, $resourceObject);
+        throw_unless($resourceObject->delete(), SCIMException::class, 'Failed to delete resource', 500);
 
         event(new Delete($resourceObject, $resourceType, null, $request->input()));
 
@@ -135,17 +167,7 @@ class ResourceController extends Controller
     {
         $originalRaw = Helper::objectToSCIMArray($resourceObject, $resourceType);
 
-        $resourceType->getMapping()->replace($request->input(), $resourceObject, null, true);
-
-        $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
-
-        $flattened = $this->validateScim($resourceType, $newObject, $resourceObject);
-
-        if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PUT, $flattened, $resourceType, null)) {
-            throw new SCIMException('This is not allowed');
-        }
-
-        $resourceObject->save();
+        self::write($resourceType, $resourceObject, PolicyDecisionPoint::OPERATION_PUT, $request->input(), $pdp, $request, $isMe);
 
         event(new Replace($resourceObject, $resourceType, $isMe, $request->input(), $originalRaw));
 
@@ -156,57 +178,35 @@ class ResourceController extends Controller
     {
         $input = $request->input();
 
-        if ($input['schemas'] !== ["urn:ietf:params:scim:api:messages:2.0:PatchOp"]) {
-            throw (new SCIMException(sprintf('Invalid schema "%s". MUST be "urn:ietf:params:scim:api:messages:2.0:PatchOp"', json_encode($input['schemas']))))->setCode(404);
+        $schema = 'urn:ietf:params:scim:api:messages:2.0:PatchOp';
+        $operations = $input[$schema . ':Operations'] ?? $input['Operations'] ?? null;
+        if (($input['schemas'] ?? null) !== [$schema] || !is_array($operations) || !array_is_list($operations) || !$operations) {
+            throw (new SCIMException('Expected PatchOp schema and a non-empty Operations list', 400))->setScimType('invalidSyntax');
         }
 
-        if (isset($input['urn:ietf:params:scim:api:messages:2.0:PatchOp:Operations'])) {
-            $input['Operations'] = $input['urn:ietf:params:scim:api:messages:2.0:PatchOp:Operations'];
-            unset($input['urn:ietf:params:scim:api:messages:2.0:PatchOp:Operations']);
+        $changes = [];
+        foreach ($operations as $operation) {
+            $op = is_string($operation['op'] ?? null) ? strtolower($operation['op']) : '';
+            $path = $operation['path'] ?? null;
+            if (!in_array($op, ['add', 'remove', 'replace'], true)
+                || ($op !== 'remove' && !array_key_exists('value', $operation))
+                || ($op !== 'remove' && $path === null && !is_array($operation['value']))) {
+                throw (new SCIMException('Invalid PATCH operation or value', 400))->setScimType('invalidSyntax');
+            }
+            if (($op === 'remove' && $path === null) || ($path !== null && (!is_string($path) || trim($path) === ''))) {
+                throw (new SCIMException('Invalid PATCH path', 400))->setScimType('invalidPath');
+            }
+            $changes[] = [$op, $operation['value'] ?? null, Helper::parseAttributePath($path)];
         }
 
         $oldObject = Helper::objectToSCIMArray($resourceObject, $resourceType);
 
-        foreach ($input['Operations'] as $operation) {
-            switch (strtolower($operation['op'])) {
-                case "add":
-                    $resourceType->getMapping()->patch('add', $operation['value'] ?? null, $resourceObject, ParserParser::parse($operation['path'] ?? null));
-                    break;
-
-                case "remove":
-                    if (isset($operation['path'])) {
-                        $resourceType->getMapping()->patch('remove', $operation['value'] ?? null, $resourceObject, ParserParser::parse($operation['path'] ?? null));
-                    } else {
-                        throw new SCIMException('You MUST provide a "Path"');
-                    }
-                    break;
-
-                case "replace":
-                    $resourceType->getMapping()->patch('replace', $operation['value'], $resourceObject, ParserParser::parse($operation['path'] ?? null));
-                    break;
-
-                default:
-                    throw new SCIMException(sprintf('Operation "%s" is not supported', $operation['op']));
-            }
-        }
-
-        $dirty = $resourceObject->getDirty();
-
-        $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
-
-        $flattened = $this->validateScim($resourceType, $newObject, $resourceObject);
-
-        if (!static::isAllowed($pdp, $request, PolicyDecisionPoint::OPERATION_PATCH, $flattened, $resourceType, null)) {
-            throw new SCIMException('This is not allowed');
-        }
-
-        $resourceObject->save();
+        self::write($resourceType, $resourceObject, PolicyDecisionPoint::OPERATION_PATCH, $changes, $pdp, $request, $isMe);
 
         event(new Patch($resourceObject, $resourceType, $isMe, $request->input(), $oldObject));
 
         return $this->respondWithResource($request, $resourceType, $resourceObject);
     }
-
 
     public function notImplemented(Request $request)
     {
@@ -221,6 +221,8 @@ class ResourceController extends Controller
 
     public function index(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType)
     {
+        self::checkAccess($pdp, $request, PolicyDecisionPoint::OPERATION_GET, $resourceType);
+        $this->validateQuery($request);
         $query = $resourceType->getQuery();
         $cursorPaginationEnabled = (bool) config('scim.pagination.cursorPaginationEnabled', true);
 
@@ -236,7 +238,7 @@ class ResourceController extends Controller
         $sortBy = null;
 
         if ($request->input('sortBy')) {
-            $sortBy = $resourceType->getMapping()->getSortAttributeByPath(\ArieTimmerman\Laravel\SCIMServer\Parser\Parser::parse($request->input('sortBy')));
+            $sortBy = $this->sortColumn($resourceType, $request->input('sortBy'));
         }
 
         $resourceObjectsBase = $query->when(
@@ -252,50 +254,23 @@ class ResourceController extends Controller
 
         $totalResults = $resourceObjectsBase->count();
 
-        /**
-         * @var \Illuminate\Database\Query\Builder $resourceObjects
-         */
         $resourceObjects = $resourceObjectsBase
             ->with($resourceType->getWithRelations());
 
-        if ($sortBy != null) {
-            $direction = $request->input('sortOrder') == 'descending' ? 'desc' : 'asc';
-
-            $resourceObjects = $resourceObjects->orderBy($sortBy, $direction);
-        }
+        $direction = $request->input('sortOrder') === 'descending' ? 'desc' : 'asc';
+        $this->orderPage($resourceObjects, $sortBy, $direction);
 
         $resources = null;
         if ($request->has('cursor')) {
             if (!$cursorPaginationEnabled) {
                 throw (new SCIMException('Cursor pagination is disabled.'))->setCode(400)->setScimType('invalidCursor');
             }
-            if ($sortBy == null) {
-                $resourceObjects = $resourceObjects->orderBy('id');
-            }
-
-            if ($request->input('cursor')) {
-                $cursor = @Cursor::fromEncoded($request->input('cursor'));
-
-                if ($cursor == null) {
-                    throw (new SCIMException('Invalid Cursor'))->setCode(400)->setScimType('invalidCursor');
-                }
-            }
-
-            $countRaw = $request->input('count');
-
-            if ($countRaw < 1 || $countRaw > config('scim.pagination.maxPageSize')) {
-                throw (new SCIMException(
-                    sprintf('Count value is invalid. Count value must be between 1 - and maxPageSize (%s) (when using cursor pagination)', config('scim.pagination.maxPageSize'))
-                ))->setCode(400)->setScimType('invalidCount');
-            }
 
             $resourceObjects = $resourceObjects->cursorPaginate(
                 $count,
-                cursor: $request->input('cursor')
+                cursor: $this->decodeCursor($request->input('cursor'), $resourceObjects)
             );
             $resources = collect($resourceObjects->items());
-
-
         } else {
             // The 1-based index of the first query result. A value less than 1 SHALL be interpreted as 1.
             $startIndex = max(1, intVal($request->input('startIndex', 0)));
@@ -320,40 +295,27 @@ class ResourceController extends Controller
 
     public function crossResourceSearch(Request $request, PolicyDecisionPoint $pdp, SCIMConfig $config)
     {
-        $input = $request->json()->all();
+        $this->validateSearch($request);
 
-        if (!is_array($input) || !isset($input['schemas']) || !in_array('urn:ietf:params:scim:api:messages:2.0:SearchRequest', $input['schemas'])) {
-            throw (new SCIMException('Invalid schema. MUST be "urn:ietf:params:scim:api:messages:2.0:SearchRequest"'))->setCode(400);
-        }
-
-        $request->replace($input);
-
-        return $this->runCrossResourceQuery($request, $config);
+        return $this->runCrossResourceQuery($request, $config, $pdp);
     }
 
     public function crossResourceIndex(Request $request, PolicyDecisionPoint $pdp, SCIMConfig $config)
     {
-        return $this->runCrossResourceQuery($request, $config);
+        return $this->runCrossResourceQuery($request, $config, $pdp);
     }
 
     public function search(Request $request, PolicyDecisionPoint $pdp, ResourceType $resourceType)
     {
 
-        $input = $request->json()->all();
-
-        // ensure request post body is a scim SearchRequest
-        if (!is_array($input) || !isset($input['schemas']) || !in_array("urn:ietf:params:scim:api:messages:2.0:SearchRequest", $input['schemas'])) {
-            throw (new SCIMException('Invalid schema. MUST be "urn:ietf:params:scim:api:messages:2.0:SearchRequest"'))->setCode(400);
-        }
-
-        // ensure $request->input reads from payload/post only, not query parameters
-        $request->replace($request->json()->all());
+        $this->validateSearch($request);
 
         return $this->index($request, $pdp, $resourceType);
     }
 
-    protected function runCrossResourceQuery(Request $request, SCIMConfig $config): ListResponse
+    protected function runCrossResourceQuery(Request $request, SCIMConfig $config, PolicyDecisionPoint $pdp): ListResponse
     {
+        $this->validateQuery($request);
         if ($request->has('cursor')) {
             throw (new SCIMException('Cursor pagination is not supported for cross-resource search'))->setCode(400)->setScimType('invalidCursor');
         }
@@ -365,6 +327,9 @@ class ResourceController extends Controller
 
         $resourceTypes = $this->resolveResourceTypesForSearch($config);
 
+        foreach ($resourceTypes as $type) {
+            self::checkAccess($pdp, $request, PolicyDecisionPoint::OPERATION_GET, $type);
+        }
         if (empty($resourceTypes)) {
             return new ListResponse(collect(), $startIndex, 0, $attributes, $excludedAttributes);
         }
@@ -377,7 +342,7 @@ class ResourceController extends Controller
         $sortDirection = $request->input('sortOrder') === 'descending' ? 'desc' : 'asc';
 
         if ($request->filled('sortBy')) {
-            $sortAttribute = $resourceTypes[0]->getMapping()->getSortAttributeByPath(ParserParser::parse($request->input('sortBy')));
+            $sortAttribute = $this->sortColumn($resourceTypes[0], $request->input('sortBy'));
         }
 
         $filter = $request->input('filter');
@@ -424,9 +389,7 @@ class ResourceController extends Controller
 
             $dataQuery = $dataQuery->with($resourceType->getWithRelations());
 
-            if ($sortAttribute !== null) {
-                $dataQuery = $dataQuery->orderBy($sortAttribute, $sortDirection);
-            }
+            $this->orderPage($dataQuery, $sortAttribute, $sortDirection);
 
             if ($offset > 0) {
                 $dataQuery = $dataQuery->skip($offset);
@@ -453,6 +416,70 @@ class ResourceController extends Controller
         }
 
         return new ListResponse($resources, $startIndex, $totalResults, $attributes, $excludedAttributes);
+    }
+
+    private function orderPage(Builder $query, ?string $sort, string $direction): void
+    {
+        if ($sort !== null) {
+            $query->orderBy($sort, $direction);
+        }
+        $model = $query->getModel();
+        $columns = array_column($query->getQuery()->orders ?? [], 'column');
+        if (!in_array($model->getKeyName(), $columns, true) && !in_array($model->getQualifiedKeyName(), $columns, true)) {
+            $query->orderBy($model->getKeyName(), $sort === null ? 'asc' : $direction);
+        }
+    }
+
+    private function decodeCursor($encoded, Builder $query): ?Cursor
+    {
+        if ($encoded === null || $encoded === '') {
+            return null;
+        }
+        $invalid = (new SCIMException('Invalid cursor', 400))->setScimType('invalidCursor');
+        $json = is_string($encoded) ? base64_decode(strtr($encoded, '-_', '+/'), true) : false;
+        $parameters = $json ? json_decode($json, true) : null;
+        $next = $parameters['_pointsToNextItems'] ?? null;
+        throw_unless(is_bool($next), $invalid);
+        unset($parameters['_pointsToNextItems']);
+        foreach (array_column($query->getQuery()->orders, 'column') as $column) {
+            throw_unless(is_scalar($parameters[$column] ?? null), $invalid);
+        }
+        return new Cursor($parameters, $next);
+    }
+
+    private function validateSearch(Request $request): void
+    {
+        $input = $request->json()->all();
+        $schemas = $input['schemas'] ?? null;
+        if (!is_array($schemas) || !array_is_list($schemas) || !in_array('urn:ietf:params:scim:api:messages:2.0:SearchRequest', $schemas, true)) {
+            throw (new SCIMException('Expected SearchRequest schema', 400))->setScimType('invalidSyntax');
+        }
+        $request->replace($input);
+    }
+
+    private function validateQuery(Request $request): void
+    {
+        if ($request->has('count')) {
+            $count = $request->input('count');
+            if ((!is_int($count) && !(is_string($count) && preg_match('/^-?[0-9]+$/D', $count)))
+                || ($request->has('cursor') && ($count < 1 || $count > config('scim.pagination.maxPageSize')))) {
+                throw (new SCIMException('Invalid page size', 400))->setScimType('invalidCount');
+            }
+        }
+        foreach (['filter' => 'invalidFilter', 'sortBy' => 'invalidPath'] as $name => $error) {
+            if ($request->has($name) && !is_string($request->input($name))) {
+                throw (new SCIMException("Expected a string for $name", 400))->setScimType($error);
+            }
+        }
+    }
+
+    private function sortColumn(ResourceType $type, string $path)
+    {
+        try {
+            return $type->getMapping()->getSortAttributeByPath(ParserParser::parse($path));
+        } catch (ParserFilterException | SCIMException $e) {
+            throw (new SCIMException('Invalid sort path', 400))->setScimType('invalidPath');
+        }
     }
 
     protected function resolveResourceTypesForSearch(SCIMConfig $config): array

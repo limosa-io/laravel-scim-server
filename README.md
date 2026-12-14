@@ -84,6 +84,19 @@ Optional "Me" routes can be enabled separately:
 | PUT | /scim/v2/Me | Replace the SCIM resource for the authenticated subject |
 | POST | /scim/v2/Me | Create the authenticated subject (requires `RouteProvider::meRoutePost()`) |
 
+### Resource policies and updates
+
+Bind a custom `ArieTimmerman\Laravel\SCIMServer\PolicyDecisionPoint` in Laravel to enforce application-specific permissions. The default policy allows every operation. Keep authentication middleware on your protected routes.
+
+- `isAllowed()` receives the original resource for PUT and PATCH, along with the validated proposed attributes. Individual GET and DELETE requests also pass the target model.
+- Lists and searches use the GET policy with a null model. Cross-resource searches return HTTP 403 if any requested type is denied. Use a scoped resource query to restrict which rows are visible.
+- `/Me` passes `$isMe = true`. GET and PUT use the authenticated subject's `getUserId()` when available and otherwise use Laravel's `getAuthIdentifier()`.
+- Policy denials return HTTP 403. Malformed PATCH operations, invalid search parameters and unknown member references return HTTP 400.
+
+The resource controller saves each POST, PUT or PATCH in a transaction on the model's connection. PATCH operations run in order. Removing `members` without a filter or value clears the group. The default group ETag includes membership IDs, so clients holding older ETags may need to fetch the group again after upgrading. Custom `getSCIMVersion()` implementations remain responsible for tracking membership changes.
+
+Bulk validates the operation list before dispatch. Each successful operation commits independently. Give a create operation a unique `bulkId` to reference its result in later operations. Use a complete value such as `bulkId:user1` or an ID path segment such as `/Users/bulkId:user1`. Unresolved references fail that operation and count toward `failOnErrors`.
+
 ## Configuration
 
 The SCIM server can be customized using configuration options in `config/scim.php`:
@@ -180,7 +193,9 @@ class YourCustomSCIMConfig extends \ArieTimmerman\Laravel\SCIMServer\SCIMConfig
 ```
 
 ### Pagination settings
-Cursor-based pagination is enabled by default via the [SCIM cursor pagination draft](https://datatracker.ietf.org/doc/draft-ietf-scim-cursor-pagination/). Publish the config file and update `config/scim.php` to adjust defaults:
+Cursor pagination is enabled by default. Start with `GET /scim/v2/Users?cursor` and pass the returned `nextCursor` as `cursor` on the next request. Keep the same filters and sort settings. Omit `count` to use `defaultPageSize` or supply an integer from 1 through `maxPageSize`. The model key breaks ties between equal sort values. Restart pagination if a pre-upgrade cursor lacks that key.
+
+See [RFC 9865](https://www.rfc-editor.org/rfc/rfc9865.html) for the pagination protocol. Publish the config file and update `config/scim.php` to change the defaults or disable cursor pagination.
 
 ```php
 'pagination' => [

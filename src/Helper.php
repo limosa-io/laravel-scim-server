@@ -13,6 +13,8 @@ use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Conjunction;
 use ArieTimmerman\Laravel\SCIMServer\Filter\Ast\Disjunction;
 use ArieTimmerman\Laravel\SCIMServer\Exceptions\SCIMException;
 use ArieTimmerman\Laravel\SCIMServer\Parser\Path as ParserPath;
+use ArieTimmerman\Laravel\SCIMServer\Parser\Parser;
+use ArieTimmerman\Laravel\SCIMServer\Filter\Exception\FilterException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
@@ -91,14 +93,31 @@ class Helper
     }
 
 
-    public static function getResourceObjectVersion($object)
+    /** @internal */
+    public static function parseAttributePath(?string $key): ?ParserPath
+    {
+        try {
+            return Parser::parse($key);
+        } catch (FilterException) {
+            throw (new SCIMException('Invalid attribute path', 400))->setScimType('invalidPath');
+        }
+    }
+
+    public static function getResourceObjectVersion($object, ?AbstractComplex $mapping = null)
     {
         $version = null;
 
         if (method_exists($object, "getSCIMVersion")) {
             $version = $object->getSCIMVersion();
         } else {
-            $version = sprintf('W/"%s"', sha1($object->getKey() . $object->updated_at . $object->created_at));
+            $relations = '';
+            foreach ($mapping?->mutableRelations() ?? [] as $attribute) {
+                $name = $attribute->getRelationshipName();
+                $ids = $object->{$name}->modelKeys();
+                sort($ids, SORT_STRING);
+                $relations .= json_encode([$name, $ids]);
+            }
+            $version = sprintf('W/"%s"', sha1($object->getKey() . $object->updated_at . $object->created_at . $relations));
         }
 
         // Entity tags uniquely representing the requested resources. They are a string of ASCII characters placed between double quotes
@@ -112,7 +131,7 @@ class Helper
     public static function objectToSCIMResponse(Model $object, ?ResourceType $resourceType = null, array $attributes = [], array $excludedAttributes = [])
     {
         $response = response(self::objectToSCIMArray($object, $resourceType, $attributes, $excludedAttributes))
-            ->header('ETag', self::getResourceObjectVersion($object));
+            ->header('ETag', self::getResourceObjectVersion($object, $resourceType?->getMapping()));
 
         return $response;
     }

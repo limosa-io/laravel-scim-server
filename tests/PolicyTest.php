@@ -32,6 +32,11 @@ class PolicyTest extends TestCase
             'schemas' => ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
             'Operations' => [['op' => 'remove', 'path' => 'members']],
         ])->assertForbidden();
+        $this->putJson('/scim/v2/Groups/1', [
+            'schemas' => ['urn:ietf:params:scim:schemas:core:2.0:Group'],
+            'displayName' => 'Denied Group', 'members' => [['value' => '2']],
+        ])->assertForbidden();
+        $this->assertSame($group->displayName, $group->fresh()->displayName);
         $this->deleteJson('/scim/v2/Groups/1')->assertForbidden();
         $this->assertEquals([1], $group->members()->allRelatedIds()->all());
         $this->assertNotNull($group->fresh());

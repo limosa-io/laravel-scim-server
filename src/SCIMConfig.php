@@ -104,10 +104,13 @@ class SCIMConfig
                         }
                         public function add($value, Model &$object)
                         {
-                            $object->email = $value[0]['value'];
+                            $this->replace($value, $object);
                         }
                         public function replace($value, Model &$object, $path = null, $removeIfNotSet = false)
                         {
+                            if (!is_string($value[0]['value'] ?? null)) {
+                                throw new SCIMException('Expected an email value', 400);
+                            }
                             $object->email = $value[0]['value'];
                         }
                     })->withSubAttributes(
@@ -160,7 +163,7 @@ class SCIMConfig
             'singular' => 'Group',
 
             //eager loading
-            'withRelations' => [],
+            'withRelations' => ['members'],
             'description' => 'Group',
 
             'map' => complex()->withSubAttributes(

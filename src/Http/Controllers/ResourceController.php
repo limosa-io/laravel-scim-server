@@ -78,10 +78,9 @@ class ResourceController extends Controller
         $resourceObject->getConnection()->transaction(function () use ($resourceType, $resourceObject, $input) {
             $resourceType->getMapping()->replace($input, $resourceObject);
 
-            //validate
             $newObject = Helper::flatten(Helper::objectToSCIMArray($resourceObject, $resourceType), $resourceType->getSchema());
 
-            $flattened = static::validateScim($resourceType, $newObject, $resourceObject);
+            static::validateScim($resourceType, $newObject, $resourceObject);
 
             static::persist($resourceType, $resourceObject);
         });

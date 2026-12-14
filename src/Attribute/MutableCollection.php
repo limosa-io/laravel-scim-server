@@ -26,30 +26,44 @@ class MutableCollection extends Collection
         return array_unique($ids);
     }
 
-    private function stage(Model $object, array $ids): void
+    private function stage(Model $object, array $ids, bool $replace = true): void
     {
         $related = $object->{$this->attribute}()->getRelated()->findMany($ids);
         if (array_diff($ids, $related->modelKeys())) {
             throw new SCIMException("Unknown reference in {$this->attribute}", 400);
         }
 
-        $object->setRelation($this->attribute, $related);
+        // A replace supersedes all earlier deltas. Otherwise keep the pre-PATCH IDs.
         $this->pending ??= new \WeakMap();
-        $this->pending[$object] = $related->modelKeys();
+        if ($replace || !isset($this->pending[$object])) {
+            $this->pending[$object] = ['original' => $replace ? null : $object->{$this->attribute}->modelKeys()];
+        }
+        $object->setRelation($this->attribute, $related);
     }
 
     public function persist(Model $object): void
     {
-        if (isset($this->pending[$object])) {
-            $object->{$this->attribute}()->sync($this->pending[$object]);
-            unset($this->pending[$object]);
+        if (!isset($this->pending[$object])) {
+            return;
         }
+
+        $original = $this->pending[$object]['original'];
+        unset($this->pending[$object]);
+        $ids = $object->{$this->attribute}->modelKeys();
+        $relation = $object->{$this->attribute}();
+        if ($original === null) {
+            $relation->sync($ids);
+        } else {
+            $relation->detach(array_diff($original, $ids));
+            $relation->syncWithoutDetaching(array_diff($ids, $original));
+        }
+        $object->load($this->attribute);
     }
 
     public function add($value, Model &$object)
     {
         $current = $object->{$this->attribute}->modelKeys();
-        $this->stage($object, array_unique(array_merge($current, $this->ids($value))));
+        $this->stage($object, array_unique(array_merge($current, $this->ids($value))), false);
     }
 
     public function remove($value, Model &$object, ?Path $path = null)
@@ -67,7 +81,7 @@ class MutableCollection extends Collection
             $this->stage($object, []);
             return;
         }
-        $this->stage($object, array_diff($object->{$this->attribute}->modelKeys(), $ids));
+        $this->stage($object, array_diff($object->{$this->attribute}->modelKeys(), $ids), false);
     }
 
     public function replace($value, Model &$object, ?Path $path = null)

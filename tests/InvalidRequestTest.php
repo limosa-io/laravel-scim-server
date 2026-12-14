@@ -10,6 +10,9 @@ class InvalidRequestTest extends TestCase
         foreach ([[], $base, $base + ['Operations' => []], $base + ['Operations' => [['op' => 'add']]]] as $body) {
             $this->patchJson('/scim/v2/Groups/1', $body)->assertStatus(400)->assertJsonPath('scimType', 'invalidSyntax');
         }
+        $this->patchJson('/scim/v2/Users/1', $base + [
+            'Operations' => [['op' => 'replace', 'path' => 'emails', 'value' => []]],
+        ])->assertStatus(400);
         foreach (['bad[', 'unknown', ['members']] as $path) {
             $this->patchJson('/scim/v2/Groups/1', $base + [
                 'Operations' => [['op' => 'remove', 'path' => $path]],

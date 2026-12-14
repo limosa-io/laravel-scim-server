@@ -32,7 +32,7 @@ class ListResponse implements Jsonable
         return array_filter(
             [
                'totalResults' => $this->totalResults,
-               "itemsPerPage" => count($this->resourceObjects->toArray()),
+               "itemsPerPage" => count($this->resourceObjects),
 
                "startIndex" => $this->startIndex,
 

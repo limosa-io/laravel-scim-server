@@ -47,7 +47,7 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
 
                 $query = $resourceType->getQuery();
 
-                $resourceObject = $query->with($resourceType->getWithRelations())->find($id);
+                $resourceObject = $query->with($resourceType->relationsForRead())->find($id);
 
                 if ($resourceObject == null) {
                     throw (new SCIMException(sprintf('Resource "%s" not found', $id)))->setCode(404);

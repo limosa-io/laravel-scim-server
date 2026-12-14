@@ -15,7 +15,7 @@ class MeController extends ResourceController
         $subject = $request->user() ?? throw new SCIMException('Authentication required', 401);
         $id = method_exists($subject, 'getUserId') ? $subject->getUserId() : $subject->getAuthIdentifier();
 
-        return $type->getQuery()->with($type->getWithRelations())->find($id)
+        return $type->getQuery()->with($type->relationsForRead())->find($id)
             ?? throw new SCIMException('This is not a registered user', 404);
     }
 
